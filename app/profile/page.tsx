@@ -1,9 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { createClient } from "../../lib/superbase/client";
+import { ui, Screen, Title } from "@/components/arcade";
 
 export default function ProfilePage() {
+  const router = useRouter();
   const [name, setName] = useState("");
   const [status, setStatus] = useState("");
   const supabase = createClient();
@@ -19,7 +22,7 @@ export default function ProfilePage() {
         .select("display_name")
         .eq("id", user.id)
         .single();
-      if (data) setName(data.display_name);
+      if (data) setName(data.display_name || "");
     }
     load();
   }, []);
@@ -38,40 +41,40 @@ export default function ProfilePage() {
     setStatus(error ? `Error: ${error.message}` : "Saved ✅");
   }
 
+  async function signOut() {
+    await supabase.auth.signOut();
+    router.push("/login");
+    router.refresh();
+  }
+
   return (
-    <main style={{ padding: 40, maxWidth: 400, margin: "0 auto" }}>
-      <h1>Your Profile 🍿</h1>
-      <form
-        onSubmit={save}
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 12,
-          marginTop: 20,
-        }}
-      >
-        <label>Display name</label>
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          required
-          style={{ padding: 10, borderRadius: 8, border: "1px solid #ccc" }}
-        />
-        <button
-          type="submit"
-          style={{
-            padding: 10,
-            borderRadius: 8,
-            background: "#e11d48",
-            color: "white",
-            border: "none",
-            cursor: "pointer",
-          }}
-        >
+    <Screen>
+      <Title kicker="Player card" accent="pink">
+        Your profile
+      </Title>
+
+      <form onSubmit={save} className={`${ui.panel} flex flex-col gap-4`}>
+        <div className="flex flex-col gap-1.5">
+          <label className={ui.label}>Display name</label>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
+            placeholder="How friends see you"
+            className={`${ui.field} font-retro text-xl`}
+          />
+        </div>
+        <button type="submit" className={ui.btnPink}>
           Save
         </button>
-        {status && <p>{status}</p>}
+        {status && (
+          <p className="text-center font-retro text-xl neon-green">{status}</p>
+        )}
       </form>
-    </main>
+
+      <button onClick={signOut} className={`${ui.btnGhost} mt-6 w-full`}>
+        Sign out
+      </button>
+    </Screen>
   );
 }

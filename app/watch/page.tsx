@@ -2,77 +2,137 @@
 
 import { useEffect, useState } from "react";
 import { createClient } from "../../lib/superbase/client";
+import { ui, Screen, Title } from "@/components/arcade";
 
 const IMG = "https://image.tmdb.org/t/p/w200";
 const currentMonth = new Date().toISOString().slice(0, 7);
 
+type Rec = {
+  id: string;
+  pairing_id: string;
+  recommender_id: string;
+  movie_title: string;
+  release_year: string | null;
+  poster_path: string | null;
+  note: string | null;
+};
+
+type Group = {
+  pairingId: string;
+  friendId: string;
+  friendName: string;
+  recs: Rec[];
+  iHaveRated: boolean;
+  friendRated: boolean;
+};
+
 export default function WatchPage() {
   const supabase = createClient();
   const [me, setMe] = useState<string | null>(null);
-  const [couple, setCouple] = useState<any>(null);
-  const [recs, setRecs] = useState<any[]>([]); // movies picked FOR me
+  const [groups, setGroups] = useState<Group[]>([]);
   const [myRatings, setMyRatings] = useState<Record<string, any>>({});
-  const [partnerRated, setPartnerRated] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState("");
 
   async function load() {
     const {
       data: { user },
     } = await supabase.auth.getUser();
-    if (!user) return;
+    if (!user) {
+      setLoading(false);
+      return;
+    }
     setMe(user.id);
 
-    const { data: c } = await supabase
-      .from("couples")
-      .select("*")
-      .or(`partner_a.eq.${user.id},partner_b.eq.${user.id}`)
-      .maybeSingle();
-    setCouple(c);
-    if (!c) return;
+    const { data: pairings } = await supabase
+      .from("pairings")
+      .select("id, user_a, user_b")
+      .or(`user_a.eq.${user.id},user_b.eq.${user.id}`);
 
-    // Movies my partner recommended to me this month
-    const { data: recommendations } = await supabase
+    if (!pairings || pairings.length === 0) {
+      setGroups([]);
+      setLoading(false);
+      return;
+    }
+
+    const friendOf: Record<string, string> = {};
+    pairings.forEach((p) => {
+      friendOf[p.id] = p.user_a === user.id ? p.user_b : p.user_a;
+    });
+
+    const names: Record<string, string> = {};
+    const friendIds = Object.values(friendOf);
+    if (friendIds.length) {
+      const { data: profiles } = await supabase
+        .from("profiles")
+        .select("id, display_name")
+        .in("id", friendIds);
+      (profiles || []).forEach((p) => {
+        names[p.id] = p.display_name || "A friend";
+      });
+    }
+
+    const { data: recsForMe } = await supabase
       .from("recommendations")
       .select("*")
-      .eq("couple_id", c.id)
       .eq("recipient_id", user.id)
       .eq("month", currentMonth);
-    setRecs(recommendations || []);
 
-    // My own ratings so far
-    const recIds = (recommendations || []).map((r) => r.id);
-    if (recIds.length) {
-      const { data: ratings } = await supabase
+    const { data: recsFromMe } = await supabase
+      .from("recommendations")
+      .select("id, pairing_id")
+      .eq("recommender_id", user.id)
+      .eq("month", currentMonth);
+
+    const forMeIds = (recsForMe || []).map((r) => r.id);
+    const fromMeIds = (recsFromMe || []).map((r) => r.id);
+    const allIds = [...forMeIds, ...fromMeIds];
+    let ratings: any[] = [];
+    if (allIds.length) {
+      const { data: rt } = await supabase
         .from("ratings")
         .select("*")
-        .in("recommendation_id", recIds)
-        .eq("rater_id", user.id);
-      const map: Record<string, any> = {};
-      (ratings || []).forEach((rt) => {
-        map[rt.recommendation_id] = rt;
-      });
-      setMyRatings(map);
+        .in("recommendation_id", allIds);
+      ratings = rt || [];
     }
 
-    // Has my partner rated any of MY recommendations this month?
-    const partnerId = c.partner_a === user.id ? c.partner_b : c.partner_a;
-    if (partnerId) {
-      const { data: myRecs } = await supabase
-        .from("recommendations")
-        .select("id")
-        .eq("couple_id", c.id)
-        .eq("recommender_id", user.id)
-        .eq("month", currentMonth);
-      const myRecIds = (myRecs || []).map((r) => r.id);
-      if (myRecIds.length) {
-        const { count } = await supabase
-          .from("ratings")
-          .select("*", { count: "exact", head: true })
-          .in("recommendation_id", myRecIds)
-          .eq("rater_id", partnerId);
-        setPartnerRated((count || 0) > 0);
-      }
-    }
+    const mineMap: Record<string, any> = {};
+    ratings
+      .filter((rt) => rt.rater_id === user.id)
+      .forEach((rt) => {
+        mineMap[rt.recommendation_id] = rt;
+      });
+    setMyRatings(mineMap);
+
+    const fromMeByPairing: Record<string, string[]> = {};
+    (recsFromMe || []).forEach((r) => {
+      (fromMeByPairing[r.pairing_id] ||= []).push(r.id);
+    });
+
+    const byPairing: Record<string, Rec[]> = {};
+    (recsForMe || []).forEach((r) => {
+      (byPairing[r.pairing_id] ||= []).push(r as Rec);
+    });
+
+    const built: Group[] = Object.entries(byPairing).map(([pairingId, recs]) => {
+      const friendId = friendOf[pairingId];
+      const iHaveRated = recs.some((r) => mineMap[r.id]);
+      const myRecIds = fromMeByPairing[pairingId] || [];
+      const friendRated = ratings.some(
+        (rt) => rt.rater_id === friendId && myRecIds.includes(rt.recommendation_id),
+      );
+      return {
+        pairingId,
+        friendId,
+        friendName: names[friendId] || "A friend",
+        recs,
+        iHaveRated,
+        friendRated,
+      };
+    });
+
+    setGroups(built);
+    setLoading(false);
   }
 
   useEffect(() => {
@@ -95,108 +155,114 @@ export default function WatchPage() {
     }
   }
 
-  if (couple === null) {
+  if (loading) {
     return (
-      <main style={{ padding: 40 }}>
-        <p>Loading…</p>
-      </main>
+      <Screen>
+        <p className="font-retro text-2xl neon-green">Loading…</p>
+      </Screen>
     );
   }
-  if (!couple) {
-    return (
-      <main style={{ padding: 40 }}>
-        <p>
-          You need to <a href="/pair">pair</a> first.
-        </p>
-      </main>
-    );
-  }
-
-  const iHaveRated = Object.keys(myRatings).length > 0;
-  const revealed = iHaveRated && partnerRated;
 
   return (
-    <main style={{ padding: 40, maxWidth: 560, margin: "0 auto" }}>
-      <h1>Movies for you 🍿</h1>
-      <p>Picked by your partner for {currentMonth}.</p>
+    <Screen>
+      <Title kicker={`Month ${currentMonth}`} accent="green">
+        Movies for you
+      </Title>
 
-      {recs.length === 0 && (
-        <p>No movies yet — your partner hasn't picked for this month.</p>
+      {groups.length === 0 && (
+        <p className="font-retro text-xl text-muted-foreground">
+          No movies yet. Either no one has picked for you this month, or you
+          haven&apos;t{" "}
+          <a href="/pair" className="neon-green underline-offset-4 hover:underline">
+            linked up
+          </a>{" "}
+          yet.
+        </p>
       )}
 
-      {recs.map((r) => {
-        const mine = myRatings[r.id];
-        return (
-          <div
-            key={r.id}
-            style={{
-              display: "flex",
-              gap: 14,
-              marginTop: 20,
-              paddingBottom: 20,
-              borderBottom: "1px solid #eee",
-            }}
-          >
-            {r.poster_path && (
-              <img src={`${IMG}${r.poster_path}`} alt="" width={70} />
-            )}
-            <div style={{ flex: 1 }}>
-              <strong>
-                {r.movie_title} {r.release_year && `(${r.release_year})`}
-              </strong>
-              {r.note && (
-                <p style={{ fontStyle: "italic", color: "#666" }}>"{r.note}"</p>
-              )}
+      <div className="flex flex-col gap-7">
+        {groups.map((g) => {
+          const revealed = g.iHaveRated && g.friendRated;
+          return (
+            <section key={g.pairingId}>
+              <h2 className="mb-3 font-display text-sm uppercase tracking-wider neon-pink">
+                From {g.friendName}
+              </h2>
 
-              {/* Star buttons */}
-              <div style={{ marginTop: 8 }}>
-                {[1, 2, 3, 4, 5].map((s) => (
-                  <button
-                    key={s}
-                    onClick={() => rate(r.id, s)}
-                    style={{
-                      fontSize: 24,
-                      background: "none",
-                      border: "none",
-                      cursor: "pointer",
-                      color: mine && s <= mine.stars ? "#f59e0b" : "#ddd",
-                    }}
-                  >
-                    ★
-                  </button>
-                ))}
+              <div className="flex flex-col gap-3">
+                {g.recs.map((r) => {
+                  const mine = myRatings[r.id];
+                  return (
+                    <div key={r.id} className={`${ui.panel} flex gap-3`}>
+                      {r.poster_path ? (
+                        <img src={`${IMG}${r.poster_path}`} alt="" className="h-28 w-20 shrink-0 rounded object-cover" />
+                      ) : (
+                        <div className="flex h-28 w-20 shrink-0 items-center justify-center rounded bg-secondary text-2xl">🎬</div>
+                      )}
+                      <div className="flex-1">
+                        <strong className="font-retro text-2xl leading-tight">
+                          {r.movie_title}{" "}
+                          {r.release_year && <span className="text-muted-foreground">({r.release_year})</span>}
+                        </strong>
+                        {r.note && (
+                          <p className="mt-1 font-retro text-lg italic text-muted-foreground">
+                            &quot;{r.note}&quot;
+                          </p>
+                        )}
+                        <div className="mt-2 flex gap-0.5">
+                          {[1, 2, 3, 4, 5].map((s) => {
+                            const on = mine && s <= mine.stars;
+                            return (
+                              <button
+                                key={s}
+                                onClick={() => rate(r.id, s)}
+                                className={`text-2xl leading-none transition ${on ? "neon-green" : "text-muted-foreground/40 hover:text-muted-foreground"}`}
+                                aria-label={`Rate ${s}`}
+                              >
+                                ★
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {mine && (
+                          <small className="font-retro text-base text-muted-foreground">
+                            You rated this {mine.stars}★
+                          </small>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-              {mine && <small>You rated this {mine.stars}★</small>}
-            </div>
-          </div>
-        );
-      })}
 
-      {/* Reveal status */}
-      <div
-        style={{
-          marginTop: 32,
-          padding: 16,
-          borderRadius: 10,
-          background: "#fdf2f8",
-          textAlign: "center",
-        }}
-      >
-        {revealed ? (
-          <p>
-            🎉 Both of you have rated! Head to the{" "}
-            <a href="/history">history</a> to see everything.
-          </p>
-        ) : iHaveRated ? (
-          <p>
-            ⏳ You've rated — waiting on your partner before ratings unlock.
-          </p>
-        ) : (
-          <p>Rate at least one movie to get the reveal going.</p>
-        )}
+              {/* Reveal status */}
+              <div className="mt-3 rounded-md border border-[var(--neon-purple)]/40 bg-secondary/30 px-4 py-3 text-center font-retro text-xl">
+                {revealed ? (
+                  <p className="neon-green">
+                    🎉 You &amp; {g.friendName} both rated! See it in your{" "}
+                    <a href="/history" className="underline-offset-4 hover:underline">
+                      history
+                    </a>
+                    .
+                  </p>
+                ) : g.iHaveRated ? (
+                  <p className="text-muted-foreground">
+                    ⏳ You&apos;ve rated — waiting on {g.friendName}.
+                  </p>
+                ) : (
+                  <p className="text-muted-foreground">
+                    Rate at least one movie to start the reveal.
+                  </p>
+                )}
+              </div>
+            </section>
+          );
+        })}
       </div>
 
-      {status && <p style={{ marginTop: 12 }}>{status}</p>}
-    </main>
+      {status && (
+        <p className="mt-4 text-center font-retro text-xl neon-pink">{status}</p>
+      )}
+    </Screen>
   );
 }
